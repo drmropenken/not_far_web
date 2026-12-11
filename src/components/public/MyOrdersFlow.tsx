@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import liff from '@line/liff';
+import InAppBrowserWarning from './InAppBrowserWarning';
 import { supabase } from '../../lib/supabase';
 
 // Helper function to parse notes and extract Email, People, and clean notes
@@ -382,6 +383,7 @@ export default function MyOrdersFlow({ campId: propCampId }: { campId?: string }
               <p className="text-sm text-slate-500 font-medium">請使用您預訂時的帳號登入</p>
               
               <div className="space-y-3 pt-4">
+                <InAppBrowserWarning />
                 <button onClick={handleLineLogin} className="w-full bg-[#06C755] hover:bg-[#05b34c] text-white font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm shadow-[#06C755]/20">
                   <span className="text-xl">💬</span> LINE 快速登入
                 </button>

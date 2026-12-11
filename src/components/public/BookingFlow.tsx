@@ -3,6 +3,7 @@ import liff from '@line/liff';
 import { supabase } from '../../lib/supabase';
 import ImageCarousel from './ImageCarousel';
 import BookingCalendarPicker from './BookingCalendarPicker';
+import InAppBrowserWarning from './InAppBrowserWarning';
 import roomImagesMap from '../../lib/roomImagesMap.json';
 
 type Item = {
@@ -773,6 +774,7 @@ export default function BookingFlow({ campId: propCampId, campName: propCampName
               <p className="text-sm text-slate-500 font-medium">請先登入以繼續您的預訂流程或查詢訂單</p>
 
               <div className="space-y-3 pt-4">
+                <InAppBrowserWarning />
                 <button onClick={handleLineLogin} className="w-full bg-[#06C755] hover:bg-[#05b34c] text-white font-bold py-3.5 rounded-xl transition-all flex items-center justify-center gap-2 shadow-sm shadow-[#06C755]/20">
                   <span className="text-xl">💬</span> LINE 快速登入
                 </button>
