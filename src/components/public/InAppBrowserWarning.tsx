@@ -41,24 +41,19 @@ export default function InAppBrowserWarning() {
   };
 
   return (
-    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-left space-y-2.5 shadow-2xs">
-      <div className="flex items-start gap-2">
-        <span className="text-base leading-none mt-0.5 shrink-0">⚠️</span>
-        <div className="text-xs text-amber-900 leading-relaxed space-y-1">
-          <p className="font-bold">
-            偵測到您正在使用 {appName} 內建瀏覽器
-          </p>
-          <p className="text-amber-800">
-            此環境可能無法完成 LINE 登入，請點畫面右上角（或右下角）<span className="font-bold underline">「⋯」</span>並選擇<span className="font-bold">「在瀏覽器中開啟」</span>（Safari 或 Chrome）。
-          </p>
-        </div>
-      </div>
+    <div className="bg-amber-50/90 border border-amber-200/80 rounded-xl p-4 text-center space-y-2.5">
+      <p className="text-xs font-bold text-amber-900">
+        ⚠️ 請改用 Safari 或 Chrome 開啟
+      </p>
+      <p className="text-xs text-amber-800/90 leading-relaxed">
+        {appName} 內建瀏覽器無法完成 LINE 登入，請點「⋯」選擇在外部瀏覽器開啟。
+      </p>
       <button
         type="button"
         onClick={handleCopyUrl}
-        className="w-full py-2 px-3 rounded-lg bg-white hover:bg-amber-100/70 border border-amber-300 text-amber-900 font-bold text-xs transition-colors flex items-center justify-center gap-1.5"
+        className="w-full py-2 px-3 rounded-lg bg-white hover:bg-amber-100/60 border border-amber-200 text-amber-900 font-bold text-xs transition-colors"
       >
-        <span>{copied ? '✅ 已複製連結！請貼到 Safari / Chrome 開啟' : '📋 複製頁面連結（貼到外部瀏覽器開啟）'}</span>
+        {copied ? '✅ 已複製連結' : '📋 複製連結'}
       </button>
     </div>
   );
