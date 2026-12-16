@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { supabase } from '../../lib/supabase';
+import { exportReconciliationExcel } from '../../utils/exportReconciliationExcel';
 
 // 台灣常見銀行代碼對照表
 const TAIWAN_BANKS: Record<string, string> = {
@@ -122,6 +123,7 @@ export default function BankReconciliationModal({
   const [activeTab, setActiveTab] = useState<'all' | 'matched' | 'already_logged' | 'unmatched' | 'ignored'>('all');
   const [isProcessing, setIsProcessing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [importResult, setImportResult] = useState<{ successCount: number; totalAmount: number } | null>(null);
 
   // 1. 解析單列文字（同時支援 CSV 引號逗號格式 與 TXT 空白排版格式）
@@ -485,10 +487,50 @@ export default function BankReconciliationModal({
         totalAmount: totalAmt
       });
 
-      // 更新前端狀態為已入帳
+      // 同步更新前端已入帳狀態、訂單已收金額與金流紀錄（讓立即匯出 Excel 也能反映最新入帳數字）
+      const importedMap = new Map<string, any>();
+      toImport.forEach((tx, idx) => {
+        importedMap.set(tx.id, logsToInsert[idx]);
+      });
+
+      const orderAddedMap = new Map<string, { addedAmt: number; newLogs: any[] }>();
+      toImport.forEach((tx, idx) => {
+        const oid = tx.matchedOrder?.id;
+        if (!oid) return;
+        const cur = orderAddedMap.get(oid) || { addedAmt: 0, newLogs: [] };
+        cur.addedAmt += tx.amount;
+        cur.newLogs.push(logsToInsert[idx]);
+        orderAddedMap.set(oid, cur);
+      });
+
       setParsedItems(prev => prev.map(item => {
-        if (item.selected && item.status === 'matched') {
-          return { ...item, status: 'already_logged', selected: false };
+        const oid = item.matchedOrder?.id;
+        const addedInfo = oid ? orderAddedMap.get(oid) : undefined;
+        const updatedOrder = addedInfo
+          ? {
+              ...item.matchedOrder,
+              deposit_amount: (item.matchedOrder.deposit_amount || 0) + addedInfo.addedAmt,
+            }
+          : item.matchedOrder;
+        const updatedLogs = addedInfo
+          ? [...(item.existingLogs || []), ...addedInfo.newLogs]
+          : item.existingLogs;
+
+        if (importedMap.has(item.id)) {
+          return {
+            ...item,
+            status: 'already_logged',
+            selected: false,
+            matchedOrder: updatedOrder,
+            existingLogs: updatedLogs,
+          };
+        }
+        if (addedInfo) {
+          return {
+            ...item,
+            matchedOrder: updatedOrder,
+            existingLogs: updatedLogs,
+          };
         }
         return item;
       }));
@@ -520,6 +562,33 @@ export default function BankReconciliationModal({
     if (activeTab === 'all') return parsedItems;
     return parsedItems.filter(item => item.status === activeTab);
   }, [parsedItems, activeTab]);
+
+  const handleExportExcel = async () => {
+    if (filteredItems.length === 0) {
+      alert('目前篩選分類下沒有可匯出的明細資料！');
+      return;
+    }
+    const tabLabels: Record<typeof activeTab, string> = {
+      all: '全部明細',
+      matched: '待入帳',
+      already_logged: '已入帳',
+      unmatched: '查無訂單',
+      ignored: '系統項目',
+    };
+    setIsExporting(true);
+    try {
+      await exportReconciliationExcel({
+        items: filteredItems,
+        filterLabel: tabLabels[activeTab],
+        paymentLogsMap: paymentLogs,
+      });
+    } catch (err: any) {
+      console.error('匯出對帳 Excel 失敗:', err);
+      alert('匯出 Excel 失敗：' + (err?.message || '未知錯誤'));
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -680,12 +749,21 @@ export default function BankReconciliationModal({
                       </p>
                     </div>
                   </div>
-                  <button
-                    onClick={() => setImportResult(null)}
-                    className="text-xs text-emerald-600 hover:text-emerald-800 font-bold px-2 py-1"
-                  >
-                    關閉提示
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={handleExportExcel}
+                      disabled={isExporting || filteredItems.length === 0}
+                      className="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold shadow-sm transition-colors cursor-pointer flex items-center gap-1"
+                    >
+                      <span>{isExporting ? '⏳ 產生中...' : '📥 下載對帳 Excel'}</span>
+                    </button>
+                    <button
+                      onClick={() => setImportResult(null)}
+                      className="text-xs text-emerald-600 hover:text-emerald-800 font-bold px-2 py-1"
+                    >
+                      關閉提示
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -758,22 +836,30 @@ export default function BankReconciliationModal({
                   ))}
                 </div>
 
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex items-center gap-2 text-xs flex-wrap">
                   <button
                     onClick={() => toggleSelectAll(true)}
-                    className="px-3 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg font-bold transition-colors cursor-pointer"
+                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg font-bold transition-colors cursor-pointer"
                   >
                     全選待入帳
                   </button>
                   <button
                     onClick={() => toggleSelectAll(false)}
-                    className="px-3 py-1 bg-stone-100 hover:bg-stone-200 text-stone-600 border border-stone-300 rounded-lg font-bold transition-colors cursor-pointer"
+                    className="px-3 py-1.5 bg-stone-100 hover:bg-stone-200 text-stone-600 border border-stone-300 rounded-lg font-bold transition-colors cursor-pointer"
                   >
                     取消全選
                   </button>
                   <button
+                    onClick={handleExportExcel}
+                    disabled={isExporting || filteredItems.length === 0}
+                    className="px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-lg font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
+                    title="依目前頁籤匯出彩色分區 Excel (.xlsx)"
+                  >
+                    <span>{isExporting ? '⏳ 產生 Excel 中...' : `📊 下載對帳 Excel (${filteredItems.length} 筆)`}</span>
+                  </button>
+                  <button
                     onClick={() => setCurrentStep('input')}
-                    className="px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg font-bold transition-colors cursor-pointer flex items-center gap-1"
+                    className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg font-bold transition-colors cursor-pointer flex items-center gap-1"
                   >
                     <span>⬅️ 調整明細內容</span>
                   </button>
