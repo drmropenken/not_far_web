@@ -1,4 +1,13 @@
 import type { ParsedTransaction } from '../components/admin/BankReconciliationModal';
+import {
+  ORDER_STATUS_META,
+  formatDateTimeTW,
+  formatCustomerNotes,
+  calcNights,
+  getExcelTimestampStrings,
+  loadExcelJS,
+  downloadWorkbookXlsx,
+} from './excelShared';
 
 type ExportOptions = {
   items: ParsedTransaction[];
@@ -13,76 +22,20 @@ const STATUS_META: Record<ParsedTransaction['status'], { label: string; fill: st
   ignored: { label: '⚪ 系統項目', fill: 'FFE2E8F0', font: 'FF475569', rowFill: 'FFF8FAFC' },
 };
 
-const ORDER_STATUS_LABELS: Record<string, string> = {
-  paid: '已付款',
-  deposit_paid: '已付定金',
-  pending: '待付款',
-  checked_in: '已報到',
-  cancelled: '已取消',
-};
-
-function formatDateTimeTW(raw?: string): string {
-  if (!raw) return '';
-  const normalized = raw.endsWith('Z') || raw.includes('+') ? raw : `${raw}Z`;
-  const d = new Date(normalized);
-  if (isNaN(d.getTime())) return raw;
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${y}/${m}/${day} ${hh}:${mm}`;
-}
-
-function formatCustomerNotes(rawNotes?: string | null): string {
-  if (!rawNotes) return '';
-  const emailMatch = rawNotes.match(/\[Email:\s*(.*?)\]/);
-  const peopleMatch = rawNotes.match(/\[人數:\s*(.*?)\]/);
-  const parts: string[] = [];
-  if (peopleMatch && peopleMatch[1]?.trim()) {
-    parts.push(`人數: ${peopleMatch[1].trim()}`);
-  }
-  if (emailMatch && emailMatch[1]?.trim()) {
-    const email = emailMatch[1].trim();
-    if (!email.includes('@line.notfar.com') && !email.includes('@dummy-line.com')) {
-      parts.push(`Email: ${email}`);
-    }
-  }
-  const rest = rawNotes
-    .replace(/\[Email:\s*.*?\]\s*/g, '')
-    .replace(/\[人數:\s*.*?\]\s*/g, '')
-    .trim();
-  if (rest) parts.push(rest);
-  return parts.join(' | ');
-}
-
-function calcNights(checkIn?: string, checkOut?: string): number | '' {
-  if (!checkIn || !checkOut) return '';
-  const diff = Math.round((new Date(checkOut).getTime() - new Date(checkIn).getTime()) / 86400000);
-  return Number.isFinite(diff) && diff > 0 ? diff : '';
-}
-
 export async function exportReconciliationExcel({ items, filterLabel, paymentLogsMap }: ExportOptions) {
-  const ExcelJSModule = await import('exceljs');
-  const ExcelJS = (ExcelJSModule.default || ExcelJSModule) as typeof import('exceljs');
-
+  const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   wb.creator = '不遠露營管理系統';
   wb.created = new Date();
 
-  const now = new Date();
-  const timestampStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  const fileDateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const { timestampStr, fileDateStr } = getExcelTimestampStrings();
 
-  // =========================================================================
   // Sheet 1: 銀行對帳與訂單明細
-  // =========================================================================
   const ws = wb.addWorksheet('銀行對帳與訂單明細', {
     views: [{ state: 'frozen', xSplit: 3, ySplit: 4, activeCell: 'A5' }],
   });
 
   const COLUMNS: { key: string; header: string; width: number; zone: 'bank' | 'order' | 'finance'; align?: 'left' | 'center' | 'right'; numFmt?: string; wrap?: boolean }[] = [
-    // Zone 1: 銀行匯款明細 (Cols 1-10)
     { key: 'seq', header: '項次', width: 7, zone: 'bank', align: 'center' },
     { key: 'matchStatus', header: '比對狀態', width: 15, zone: 'bank', align: 'center' },
     { key: 'txTime', header: '交易時間', width: 20, zone: 'bank', align: 'center' },
@@ -94,7 +47,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     { key: 'srcSeq', header: '轉出帳號 / 序號', width: 23, zone: 'bank', align: 'left', numFmt: '@' },
     { key: 'bankNote', header: '銀行匯款備註', width: 24, zone: 'bank', align: 'left', wrap: true },
 
-    // Zone 2: 對應訂單資訊 (Cols 11-19)
     { key: 'orderNo', header: '訂單編號', width: 20, zone: 'order', align: 'center', numFmt: '@' },
     { key: 'orderStatus', header: '訂單狀態', width: 13, zone: 'order', align: 'center' },
     { key: 'custName', header: '訂購人姓名', width: 14, zone: 'order', align: 'center' },
@@ -105,7 +57,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     { key: 'nights', header: '晚數', width: 8, zone: 'order', align: 'center' },
     { key: 'orderItems', header: '訂購營位與項目明細', width: 32, zone: 'order', align: 'left', wrap: true },
 
-    // Zone 3: 帳務核對與備註 (Cols 20-30)
     { key: 'orderTotal', header: '訂單總金額(元)', width: 15, zone: 'finance', align: 'right', numFmt: '#,##0' },
     { key: 'orderPaid', header: '已收總額(元)', width: 15, zone: 'finance', align: 'right', numFmt: '#,##0' },
     { key: 'orderBalance', header: '未付尾款(元)', width: 15, zone: 'finance', align: 'right', numFmt: '#,##0' },
@@ -122,7 +73,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   const totalCols = COLUMNS.length;
   ws.columns = COLUMNS.map(c => ({ key: c.key, width: c.width }));
 
-  // Row 1: 主標題列
   ws.mergeCells(1, 1, 1, totalCols);
   const titleCell = ws.getCell(1, 1);
   titleCell.value = '🏕️ 不遠露營 ｜ 銀行自動對帳與訂單金流整合表';
@@ -131,7 +81,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   titleCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   ws.getRow(1).height = 34;
 
-  // Row 2: 篩選與統計資訊列
   const totalTxAmount = items.reduce((sum, it) => sum + (it.amount || 0), 0);
   ws.mergeCells(2, 1, 2, totalCols);
   const infoCell = ws.getCell(2, 1);
@@ -141,7 +90,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   infoCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
   ws.getRow(2).height = 24;
 
-  // Row 3: 三大區塊群組標題 (藍=銀行明細 / 綠=訂單資訊 / 橘=帳務與備註)
   ws.mergeCells(3, 1, 3, 10);
   const zBank = ws.getCell(3, 1);
   zBank.value = '🏦 銀行匯款原始明細區';
@@ -164,7 +112,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   zFinance.alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getRow(3).height = 25;
 
-  // 區塊分隔線樣式 helper
   const ZONE_SUBHEADER_BG: Record<'bank' | 'order' | 'finance', string> = {
     bank: 'FFDBEAFE',
     order: 'FFD1FAE5',
@@ -176,7 +123,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     finance: 'FF78350F',
   };
 
-  // Row 4: 欄位細標題列
   const headerRow = ws.getRow(4);
   headerRow.height = 26;
   COLUMNS.forEach((col, idx) => {
@@ -194,13 +140,8 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     };
   });
 
-  // 自動篩選功能
-  ws.autoFilter = {
-    from: { row: 4, column: 1 },
-    to: { row: 4, column: totalCols },
-  };
+  ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4, column: totalCols } };
 
-  // 寫入資料列
   items.forEach((item, idx) => {
     const rowIdx = 5 + idx;
     const order = item.matchedOrder;
@@ -239,7 +180,7 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
 
     const isPinned = Boolean(order && (order.is_pinned || (order.admin_notes && (order.admin_notes.includes('[📌特約保留]') || order.admin_notes.includes('特約保留')))));
     const orderStatusText = order
-      ? `${ORDER_STATUS_LABELS[order.status] || order.status}${isPinned ? ' (📌特約)' : ''}`
+      ? `${ORDER_STATUS_META[order.status]?.label || order.status}${isPinned ? ' (📌特約)' : ''}`
       : '';
 
     const rowData: Record<string, any> = {
@@ -279,11 +220,7 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
 
     const row = ws.getRow(rowIdx);
     const defaultRowBg = statusMeta.rowFill || (idx % 2 === 1 ? 'FFF8FAFC' : 'FFFFFFFF');
-    const lineCount = Math.max(
-      1,
-      logs.length || 1,
-      orderItemsStr.length > 28 ? Math.ceil(orderItemsStr.length / 26) : 1
-    );
+    const lineCount = Math.max(1, logs.length || 1, orderItemsStr.length > 28 ? Math.ceil(orderItemsStr.length / 26) : 1);
     row.height = Math.min(90, Math.max(22, lineCount * 16 + 6));
 
     COLUMNS.forEach((col, cIdx) => {
@@ -316,11 +253,7 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
 
       cell.font = { name: 'Microsoft JhengHei', size: 10, bold: isBold, color: { argb: fontColor } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgArgb } };
-      cell.alignment = {
-        vertical: 'middle',
-        horizontal: col.align || 'left',
-        wrapText: Boolean(col.wrap),
-      };
+      cell.alignment = { vertical: 'middle', horizontal: col.align || 'left', wrapText: Boolean(col.wrap) };
       if (col.numFmt && cell.value !== '' && cell.value !== null && cell.value !== undefined) {
         cell.numFmt = col.numFmt;
       }
@@ -333,7 +266,6 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     });
   });
 
-  // 底部合計列
   const totalRowIdx = 5 + items.length;
   const totalRow = ws.getRow(totalRowIdx);
   totalRow.height = 28;
@@ -356,16 +288,9 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   sumCell.numFmt = '#,##0';
   sumCell.font = { name: 'Microsoft JhengHei', size: 11, bold: true, color: { argb: 'FF047857' } };
 
-  // =========================================================================
   // Sheet 2: 分類彙總統計
-  // =========================================================================
   const wsSum = wb.addWorksheet('分類彙總統計');
-  wsSum.columns = [
-    { width: 24 },
-    { width: 14 },
-    { width: 20 },
-    { width: 32 },
-  ];
+  wsSum.columns = [{ width: 24 }, { width: 14 }, { width: 20 }, { width: 32 }];
 
   wsSum.mergeCells('A1:D1');
   const sTitle = wsSum.getCell('A1');
@@ -412,8 +337,7 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     const meta = STATUS_META[st.key];
     const r = wsSum.getRow(5 + i);
     r.height = 22;
-    const vals = [meta.label, matchedList.length, subAmt, st.desc];
-    vals.forEach((v, cIdx) => {
+    [meta.label, matchedList.length, subAmt, st.desc].forEach((v, cIdx) => {
       const cell = r.getCell(cIdx + 1);
       cell.value = v;
       cell.font = {
@@ -451,14 +375,5 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
     };
   });
 
-  const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `不遠露營_銀行對帳明細_${filterLabel}_${fileDateStr}.xlsx`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  await downloadWorkbookXlsx(wb, `不遠露營_銀行對帳明細_${filterLabel}_${fileDateStr}.xlsx`);
 }

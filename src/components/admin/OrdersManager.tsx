@@ -3,6 +3,7 @@ import { supabase } from '../../lib/supabase';
 import OrderModal from './OrderModal';
 import EditOrderItemsModal from './EditOrderItemsModal';
 import BankReconciliationModal from './BankReconciliationModal';
+import { exportOrdersExcel } from '../../utils/exportOrdersExcel';
 
 type Item = {
   id: string;
@@ -188,9 +189,12 @@ export default function OrdersManager() {
 
   // 📥 匯出設定 Modal 狀態
   const [showExportModal, setShowExportModal] = useState(false);
-  const [exportScope, setExportScope] = useState<'future' | 'past' | 'filtered' | 'all'>('future');
+  const [exportScope, setExportScope] = useState<'future' | 'past' | 'filtered' | 'custom_range' | 'all'>('future');
+  const [exportRangeStart, setExportRangeStart] = useState<string>('');
+  const [exportRangeEnd, setExportRangeEnd] = useState<string>('');
   const [exportExcludeCancelled, setExportExcludeCancelled] = useState(true);
   const [exportMultiRow, setExportMultiRow] = useState(true);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   // 卡片更多功能選單 (⋯)
   const [activeMenuOrderId, setActiveMenuOrderId] = useState<string | null>(null);
@@ -889,6 +893,12 @@ export default function OrdersManager() {
       list = orders.filter(o => o.check_in_date < todayStr);
     } else if (exportScope === 'filtered') {
       list = filteredOrders;
+    } else if (exportScope === 'custom_range') {
+      list = orders.filter(o => {
+        if (exportRangeStart && o.check_in_date < exportRangeStart) return false;
+        if (exportRangeEnd && o.check_in_date > exportRangeEnd) return false;
+        return true;
+      });
     } else {
       list = orders;
     }
@@ -897,7 +907,7 @@ export default function OrdersManager() {
       list = list.filter(o => o.status !== 'cancelled');
     }
     return list;
-  }, [orders, filteredOrders, exportScope, exportExcludeCancelled]);
+  }, [orders, filteredOrders, exportScope, exportRangeStart, exportRangeEnd, exportExcludeCancelled]);
 
   const estimatedExportRows = useMemo(() => {
     if (!exportMultiRow) return currentExportOrders.length;
@@ -912,18 +922,52 @@ export default function OrdersManager() {
       future: orders.filter(o => o.check_in_date >= todayStr && filterFn(o)).length,
       past: orders.filter(o => o.check_in_date < todayStr && filterFn(o)).length,
       filtered: filteredOrders.filter(filterFn).length,
+      custom_range: orders.filter(o => {
+        if (!filterFn(o)) return false;
+        if (exportRangeStart && o.check_in_date < exportRangeStart) return false;
+        if (exportRangeEnd && o.check_in_date > exportRangeEnd) return false;
+        return true;
+      }).length,
       all: orders.filter(filterFn).length,
     };
-  }, [orders, filteredOrders, exportExcludeCancelled]);
+  }, [orders, filteredOrders, exportRangeStart, exportRangeEnd, exportExcludeCancelled]);
+
+  const getExportScopeLabel = () => {
+    if (exportScope === 'past') return '歷史過往訂單';
+    if (exportScope === 'filtered') return '畫面篩選訂單';
+    if (exportScope === 'custom_range') {
+      const s = exportRangeStart || '起初';
+      const e = exportRangeEnd || '最新';
+      return `${s}~${e}`;
+    }
+    if (exportScope === 'all') return '全時段所有訂單';
+    return '未來預訂訂單';
+  };
+
+  const executeExportExcel = async () => {
+    if (currentExportOrders.length === 0) return;
+    setIsExportingExcel(true);
+    try {
+      await exportOrdersExcel({
+        orders: currentExportOrders,
+        paymentLogsMap: paymentLogs,
+        scopeLabel: getExportScopeLabel(),
+        multiRow: exportMultiRow,
+      });
+      setShowExportModal(false);
+    } catch (err: any) {
+      console.error('匯出訂單 Excel 失敗:', err);
+      alert('匯出 Excel 失敗：' + (err?.message || '未知錯誤'));
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
 
   const executeExportCSV = () => {
     const now = new Date(new Date().getTime() + 8 * 3600000);
     const todayStr = now.toISOString().split('T')[0];
 
-    let scopeLabel = '未來預訂訂單';
-    if (exportScope === 'past') scopeLabel = '歷史過往訂單';
-    else if (exportScope === 'filtered') scopeLabel = '畫面篩選訂單';
-    else if (exportScope === 'all') scopeLabel = '全時段所有訂單';
+    const scopeLabel = getExportScopeLabel();
 
     const headers = [
       '訂單編號', '訂購人姓名', '聯絡電話', '車牌號碼', '入住日期', '退房日期', '訂單狀態', 
@@ -1188,9 +1232,16 @@ export default function OrdersManager() {
               <span>🏦</span> <span className="hidden sm:inline">銀行自動</span>對帳
             </button>
             <button 
-              onClick={() => setShowExportModal(true)}
+              onClick={() => {
+                setExportRangeStart(startDate);
+                setExportRangeEnd(endDate);
+                if (selectedMonth === 'custom' && (startDate || endDate)) {
+                  setExportScope('custom_range');
+                }
+                setShowExportModal(true);
+              }}
               className="bg-white text-emerald-700 hover:bg-emerald-50 px-2 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm tracking-tight sm:tracking-wider transition-colors shadow-sm border border-emerald-200 flex items-center justify-center gap-1 sm:gap-2 whitespace-nowrap cursor-pointer"
-              title="設定並匯出 Excel (CSV)"
+              title="匯出彩色分區 Excel (.xlsx) 或 CSV"
             >
               <span>📥</span> 匯出<span className="hidden sm:inline"> Excel</span>
             </button>
@@ -2235,8 +2286,8 @@ export default function OrdersManager() {
                   📥
                 </span>
                 <div>
-                  <h3 className="font-black text-stone-800 text-base leading-tight">匯出訂單 Excel (CSV)</h3>
-                  <p className="text-xs text-stone-500 font-medium mt-0.5">選擇匯出範圍與品項明細格式</p>
+                  <h3 className="font-black text-stone-800 text-base leading-tight">匯出區間訂單與金流 Excel</h3>
+                  <p className="text-xs text-stone-500 font-medium mt-0.5">含彩色分區訂單總表、銀行匯款＋手Key流水帳與財務彙總</p>
                 </div>
               </div>
               <button
@@ -2335,6 +2386,41 @@ export default function OrdersManager() {
                     </div>
                     <p className="text-[11px] text-stone-500">營區全部完整訂單資料</p>
                   </div>
+
+                  {/* 指定日期區間 */}
+                  <div
+                    onClick={() => setExportScope('custom_range')}
+                    className={`sm:col-span-2 p-3 rounded-xl border-2 transition-all cursor-pointer space-y-2 ${
+                      exportScope === 'custom_range'
+                        ? 'border-indigo-500 bg-indigo-50/40 shadow-sm ring-1 ring-indigo-500'
+                        : 'border-stone-200 hover:border-stone-300 bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-black text-stone-800 flex items-center gap-1.5">
+                        <span>📅</span> 指定入住日期區間（如連假、單月對帳）
+                      </span>
+                      <span className="text-[11px] font-black px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800">
+                        {exportCounts.custom_range} 筆
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="date"
+                        value={exportRangeStart}
+                        onChange={(e) => { setExportRangeStart(e.target.value); setExportScope('custom_range'); }}
+                        className="bg-white border border-stone-300 rounded-lg px-2.5 py-1 text-xs font-bold text-stone-700 focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                      <span className="text-stone-400 font-bold">~</span>
+                      <input
+                        type="date"
+                        value={exportRangeEnd}
+                        onChange={(e) => { setExportRangeEnd(e.target.value); setExportScope('custom_range'); }}
+                        className="bg-white border border-stone-300 rounded-lg px-2.5 py-1 text-xs font-bold text-stone-700 focus:ring-2 focus:ring-indigo-500 outline-none"
+                      />
+                      <span className="text-[11px] text-stone-500">依入住日篩選（會連帶匯出所有匯款與手Key明細）</span>
+                    </div>
+                  </div>
                 </div>
               </div>
 
@@ -2398,22 +2484,33 @@ export default function OrdersManager() {
             </div>
 
             {/* Modal Footer */}
-            <div className="p-4 bg-stone-50 border-t border-stone-200 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowExportModal(false)}
-                className="px-4 py-2 bg-white border border-stone-300 text-stone-700 text-xs font-bold rounded-xl hover:bg-stone-100 transition-colors cursor-pointer"
-              >
-                取消
-              </button>
+            <div className="p-4 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-2.5">
               <button
                 type="button"
                 onClick={executeExportCSV}
-                disabled={currentExportOrders.length === 0}
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl transition-colors shadow-sm shadow-emerald-600/30 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                disabled={currentExportOrders.length === 0 || isExportingExcel}
+                className="px-3 py-2 bg-white border border-stone-300 text-stone-600 text-[11px] font-bold rounded-xl hover:bg-stone-100 transition-colors disabled:opacity-40 cursor-pointer"
+                title="舊版純文字 CSV 格式"
               >
-                <span>📥</span> 下載 Excel (.csv)
+                純文字 CSV
               </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowExportModal(false)}
+                  className="px-4 py-2 bg-white border border-stone-300 text-stone-700 text-xs font-bold rounded-xl hover:bg-stone-100 transition-colors cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={executeExportExcel}
+                  disabled={currentExportOrders.length === 0 || isExportingExcel}
+                  className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black rounded-xl transition-colors shadow-sm shadow-emerald-600/30 flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <span>{isExportingExcel ? '⏳' : '📊'}</span> {isExportingExcel ? '產生 Excel 中...' : '下載彩色 Excel (.xlsx)'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
