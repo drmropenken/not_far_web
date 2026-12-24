@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import liff from '@line/liff';
+// 使用 AppLayout.astro 載入的 LINE 官方 CDN LIFF SDK (edge/2/sdk.js，自動保持最新版)
+const getLiff = (): any => (typeof window !== 'undefined' ? (window as any).liff : undefined);
 import { supabase } from '../../lib/supabase';
 import ImageCarousel from './ImageCarousel';
 import BookingCalendarPicker from './BookingCalendarPicker';
@@ -101,6 +102,8 @@ export default function BookingFlow({ campId: propCampId, campName: propCampName
 
       // 2. 初始化 LIFF 並處理 LINE 暗影登入
       try {
+        const liff = getLiff();
+        if (!liff) throw new Error('LIFF SDK 未載入');
         await liff.init({ liffId: '2010317535-p1JobvGF' });
 
         if (liff.isLoggedIn()) {
@@ -667,6 +670,11 @@ export default function BookingFlow({ campId: propCampId, campName: propCampName
   const handleLineLogin = async () => {
     try {
       setLoading(true);
+      const liff = getLiff();
+      if (!liff) {
+        alert('LINE 登入元件載入中，請重新整理頁面後再試');
+        return;
+      }
       if (!liff.isLoggedIn()) {
         liff.login({ redirectUri: window.location.href });
       } else {
@@ -753,7 +761,8 @@ export default function BookingFlow({ campId: propCampId, campName: propCampName
             )}
             <button onClick={async () => {
               await supabase.auth.signOut();
-              if (liff.isLoggedIn()) {
+              const liff = getLiff();
+              if (liff?.isLoggedIn()) {
                 liff.logout();
               }
               setSession(null);

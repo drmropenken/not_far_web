@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import liff from '@line/liff';
+// 使用 AppLayout.astro 載入的 LINE 官方 CDN LIFF SDK (edge/2/sdk.js，自動保持最新版)
+const getLiff = (): any => (typeof window !== 'undefined' ? (window as any).liff : undefined);
 import InAppBrowserWarning from './InAppBrowserWarning';
 import { supabase } from '../../lib/supabase';
 
@@ -178,6 +179,8 @@ export default function MyOrdersFlow({ campId: propCampId }: { campId?: string }
 
       // 3. LIFF init
       try {
+        const liff = getLiff();
+        if (!liff) throw new Error('LIFF SDK 未載入');
         await liff.init({ liffId: '2010317535-p1JobvGF' });
         if (liff.isLoggedIn()) {
           // 🔑 避免 LINE 自動登入覆蓋已有的非 LINE Session（如管理員 Google 登入）
@@ -297,6 +300,11 @@ export default function MyOrdersFlow({ campId: propCampId }: { campId?: string }
   const handleLineLogin = async () => {
     try {
       setLoading(true);
+      const liff = getLiff();
+      if (!liff) {
+        alert('LINE 登入元件載入中，請重新整理頁面後再試');
+        return;
+      }
       if (!liff.isLoggedIn()) {
         liff.login({ redirectUri: window.location.href });
       } else {
@@ -364,7 +372,8 @@ export default function MyOrdersFlow({ campId: propCampId }: { campId?: string }
             <a href="/" className="text-sm font-bold text-emerald-600 hover:text-emerald-700 transition-colors">回首頁</a>
             <button onClick={() => {
               supabase.auth.signOut();
-              if (liff.isLoggedIn()) liff.logout();
+              const liff = getLiff();
+              if (liff?.isLoggedIn()) liff.logout();
               setSession(null);
               setSelectedOrder(null);
             }} className="text-sm font-bold text-slate-500 hover:text-slate-800 transition-colors">
