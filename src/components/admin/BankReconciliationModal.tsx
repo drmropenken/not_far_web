@@ -94,6 +94,20 @@ function parseCSVLine(line: string): string[] {
   return result;
 }
 
+// 輔助函式：標準化日期字串為 YYYY/MM/DD（相容 Excel 去前導零格式，如 2026/4/18 或 2026-5-1）
+function normalizeDateStr(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (!m) return null;
+  return `${m[1]}/${m[2].padStart(2, '0')}/${m[3].padStart(2, '0')}`;
+}
+
+// 輔助函式：標準化時間字串為 HH:mm:ss（相容單碼小時，如 9:05:01）
+function normalizeTimeStr(raw: string): string | null {
+  const m = raw.trim().match(/^(\d{1,2}):(\d{2}):(\d{2})$/);
+  if (!m) return null;
+  return `${m[1].padStart(2, '0')}:${m[2]}:${m[3]}`;
+}
+
 // 輔助函式：清理銀行特殊字元（將 Big5 罕見小斜線 ﹧ 轉為正常斜線 /，並將全形數字轉為半形，過濾無效亂碼符號）
 function cleanBankText(text: string): string {
   if (!text) return '';
@@ -124,6 +138,7 @@ export default function BankReconciliationModal({
   const [isProcessing, setIsProcessing] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [unparsedLines, setUnparsedLines] = useState<string[]>([]);
   const [importResult, setImportResult] = useState<{ successCount: number; totalAmount: number } | null>(null);
 
   // 1. 解析單列文字（同時支援 CSV 引號逗號格式 與 TXT 空白排版格式）
@@ -141,19 +156,19 @@ export default function BankReconciliationModal({
     let sourceAccountOrSeq: string | null = null;
     let rawRemarks = '';
 
-    // 情況 A：CSV 格式（以引號包覆或含逗號分隔，例如 "2026/08/16","10:14:47",...）
-    const isCSV = trimmed.startsWith('"') || (trimmed.includes(',') && /^\d{4}[\/\-]\d{2}[\/\-]\d{2}/.test(trimmed.replace(/^"/, '')));
+    // 情況 A：CSV 格式（以引號包覆或含逗號分隔，例如 "2026/08/16","10:14:47",... 或 Excel 去前導零的 2026/4/18,14:44:28,...）
+    const isCSV = trimmed.startsWith('"') || (trimmed.includes(',') && /^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}/.test(trimmed.replace(/^"/, '')));
 
     if (isCSV) {
       const cols = parseCSVLine(trimmed);
       if (cols.length >= 6) {
-        const dateCol = cols[0].replace(/-/g, '/');
-        const timeCol = cols[1];
+        const normalizedDate = normalizeDateStr(cols[0]);
+        const normalizedTime = normalizeTimeStr(cols[1]);
 
-        // 檢查前兩欄是否為交易日與時間
-        if (/^\d{4}\/\d{2}\/\d{2}$/.test(dateCol) && /^\d{2}:\d{2}:\d{2}$/.test(timeCol)) {
-          transactionTime = `${dateCol} ${timeCol}`;
-          accountingDate = cols[2] ? cols[2].replace(/-/g, '/') : dateCol;
+        // 檢查前兩欄是否為交易日與時間（補齊前導零以確保與既有金流比對一致）
+        if (normalizedDate && normalizedTime) {
+          transactionTime = `${normalizedDate} ${normalizedTime}`;
+          accountingDate = (cols[2] ? normalizeDateStr(cols[2]) : null) || normalizedDate;
           txType = cols[3] || '銀行轉入';
 
           // 金額：支出 cols[4], 存入 cols[5]
@@ -174,12 +189,14 @@ export default function BankReconciliationModal({
           const vaMatch = trimmed.match(/(?:000)?(9629481\d{7})/);
           virtualAccount = vaMatch ? vaMatch[1] : null;
 
-          // 尋找轉出銀行代碼與資訊（例如 V 103... 或 RICHART）
+          // 尋找轉出銀行代碼與資訊（例如 V 103...、RICHART 或 轉出002...）
           if (trimmed.includes('RICHART') || trimmed.includes('richart')) {
             sourceBankCode = '812';
             sourceBankName = '台新 Richart';
-            const richartAcc = trimmed.match(/轉出(\d+)/);
-            if (richartAcc) sourceAccountOrSeq = richartAcc[1];
+          }
+          const transferOutAcc = trimmed.match(/轉出(\d+)/);
+          if (transferOutAcc) {
+            sourceAccountOrSeq = transferOutAcc[1];
           }
 
           const bankCodeMatch = trimmed.match(/V\s+(\d{3})(\d+)/);
@@ -199,18 +216,23 @@ export default function BankReconciliationModal({
 
     // 情況 B：若非 CSV 或 CSV 解析失敗，回退至原本的空白排版 TXT 格式
     if (!transactionTime) {
-      // 比對時間開頭：YYYY/MM/DD HH:mm:ss 或 YYYY-MM-DD HH:mm:ss
-      const timeMatch = trimmed.match(/^(\d{4}[\/\-]\d{2}[\/\-]\d{2}\s+\d{2}:\d{2}:\d{2})/);
+      // 比對時間開頭：YYYY/MM/DD HH:mm:ss（亦相容單碼月/日/時）
+      const timeMatch = trimmed.match(/^(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})\s+(\d{1,2}:\d{2}:\d{2})/);
       if (!timeMatch) {
         return null;
       }
 
-      transactionTime = timeMatch[1].replace(/-/g, '/');
+      const normDate = normalizeDateStr(timeMatch[1]);
+      const normTime = normalizeTimeStr(timeMatch[2]);
+      if (!normDate || !normTime) {
+        return null;
+      }
+      transactionTime = `${normDate} ${normTime}`;
       const remainingAfterTime = trimmed.slice(timeMatch[0].length).trim();
 
       // 次一個日期為入帳日
-      const accDateMatch = remainingAfterTime.match(/^(\d{4}[\/\-]\d{2}[\/\-]\d{2})/);
-      accountingDate = accDateMatch ? accDateMatch[1].replace(/-/g, '/') : transactionTime.split(' ')[0];
+      const accDateMatch = remainingAfterTime.match(/^(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})/);
+      accountingDate = (accDateMatch ? normalizeDateStr(accDateMatch[1]) : null) || normDate;
 
       // 尋找金額：通常緊隨在交易類型後面，支出為 0，存入為非 0 數字（可能含逗號）
       const amountMatch = trimmed.match(/\s+0\s+([0-9,]+)\s+/);
@@ -275,9 +297,9 @@ export default function BankReconciliationModal({
       }
     }
 
-    // 判斷是否為訂單款項
+    // 判斷是否為訂單款項（需有虛擬帳號、存入金額 > 0 且非存款息）
     const isInterest = txType === '存款息' || trimmed.includes('息') || trimmed.includes('利息') || trimmed.includes('存款息');
-    const isOrderRelated = Boolean(virtualAccount && !isInterest);
+    const isOrderRelated = Boolean(virtualAccount && amount > 0 && !isInterest);
 
     return {
       id: `tx-${index}-${transactionTime.replace(/[\/\s:]/g, '')}-${amount}`,
@@ -347,9 +369,14 @@ export default function BankReconciliationModal({
       });
     });
 
+    const failedLines: string[] = [];
     lines.forEach((line, idx) => {
+      if (!line.trim()) return;
       const item = parseBankLine(line, idx);
-      if (!item) return;
+      if (!item) {
+        failedLines.push(line.trim());
+        return;
+      }
 
       if (!item.isOrderRelated) {
         item.status = 'ignored';
@@ -382,6 +409,7 @@ export default function BankReconciliationModal({
       parsedList.push(item);
     });
 
+    setUnparsedLines(failedLines);
     setParsedItems(parsedList);
     setIsProcessing(false);
     // 自動切換至第二步驟：核對明細頁面
@@ -763,6 +791,19 @@ export default function BankReconciliationModal({
                     >
                       關閉提示
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 未成功解析列數警示（防止資料悄悄遺漏） */}
+              {unparsedLines.length > 0 && (
+                <div className="bg-amber-50 border border-amber-300 text-amber-900 p-3.5 rounded-xl text-xs space-y-1">
+                  <div className="font-bold">
+                    ⚠️ 有 {unparsedLines.length} 列內容無法辨識為交易明細（可能是標題列或格式不同，已略過）
+                  </div>
+                  <div className="font-mono text-[11px] text-amber-800 bg-white/70 border border-amber-200/80 rounded-lg p-2 max-h-24 overflow-y-auto whitespace-pre-wrap">
+                    {unparsedLines.slice(0, 5).join('\n')}
+                    {unparsedLines.length > 5 ? `\n...（另有 ${unparsedLines.length - 5} 列）` : ''}
                   </div>
                 </div>
               )}
