@@ -36,6 +36,61 @@ export default function ItemsManager() {
   });
   const [uploading, setUploading] = useState(false);
 
+  // 瀏覽器端自動等比縮圖轉高畫質 WebP（上限 1280px, q=0.82），大幅節省 Supabase Storage 儲存與 Egress 流量；若失敗則安全回退原檔
+  const compressFileToWebP = (file: File, maxWidth = 1280, quality = 0.82): Promise<{ blob: Blob | File; ext: string; contentType: string }> => {
+    return new Promise((resolve) => {
+      if (!file.type.startsWith('image/')) {
+        const fallbackExt = file.name.split('.').pop() || 'jpg';
+        resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/jpeg' });
+        return;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl);
+        try {
+          let targetW = img.naturalWidth || img.width;
+          let targetH = img.naturalHeight || img.height;
+          if (targetW > maxWidth) {
+            targetH = Math.max(1, Math.round(targetH * (maxWidth / targetW)));
+            targetW = maxWidth;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas 2D unavailable');
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          canvas.toBlob(
+            (webpBlob) => {
+              if (webpBlob && webpBlob.size > 0 && webpBlob.size < file.size) {
+                resolve({ blob: webpBlob, ext: 'webp', contentType: 'image/webp' });
+              } else if (webpBlob && webpBlob.size > 0 && file.type !== 'image/webp') {
+                resolve({ blob: webpBlob, ext: 'webp', contentType: 'image/webp' });
+              } else {
+                const fallbackExt = file.name.split('.').pop() || 'jpg';
+                resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/jpeg' });
+              }
+            },
+            'image/webp',
+            quality
+          );
+        } catch {
+          const fallbackExt = file.name.split('.').pop() || 'jpg';
+          resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/jpeg' });
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        const fallbackExt = file.name.split('.').pop() || 'jpg';
+        resolve({ blob: file, ext: fallbackExt, contentType: file.type || 'image/jpeg' });
+      };
+      img.src = objectUrl;
+    });
+  };
+
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
@@ -57,17 +112,17 @@ export default function ItemsManager() {
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      
-      const nextIndex = updatedUrls.length + 1;
-      const fileName = `${nextIndex}.${fileExt}`;
-      const filePath = `${campId}/${itemId}/${fileName}`;
 
       try {
-        const { data, error } = await supabase.storage
+        const { blob, ext, contentType } = await compressFileToWebP(file);
+        const fileName = `${Date.now()}_${i + 1}.${ext}`;
+        const filePath = `${campId}/${itemId}/${fileName}`;
+
+        const { error } = await supabase.storage
           .from('room-images')
-          .upload(filePath, file, { 
+          .upload(filePath, blob, { 
             upsert: true,
+            contentType,
             cacheControl: '31536000' // 快取 1 年 (CDN Caching)
           });
 

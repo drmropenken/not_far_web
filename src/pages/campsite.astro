@@ -5,6 +5,9 @@ import ImageCarousel from '../components/public/ImageCarousel';
 import "../styles/global.css";
 import roomImagesMap from '../lib/roomImagesMap.json';
 
+// 公開營區介紹頁設 10 分鐘 CDN 快取，避免爬蟲每次重刷資料庫
+Astro.response.headers.set("Cache-Control", "public, s-maxage=600, stale-while-revalidate=3600");
+
 // Fetch items for dynamic images and to append missing campsites
 const { data: items } = await supabase.from('nf_items').select('name, description, image_url, category').eq('is_active', true);
 // 讀取營區資料（描述）
