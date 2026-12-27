@@ -6,6 +6,7 @@ import ImageCarousel from './ImageCarousel';
 import BookingCalendarPicker from './BookingCalendarPicker';
 import InAppBrowserWarning from './InAppBrowserWarning';
 import roomImagesMap from '../../lib/roomImagesMap.json';
+import { toCdnImageUrl } from '../../lib/image-cdn';
 
 type Item = {
   id: string;
@@ -395,7 +396,7 @@ export default function BookingFlow({ campId: propCampId, campName: propCampName
         )}
 
         {(() => {
-          const dbImages = item.image_url ? item.image_url.split(',').map(u => u.trim()).filter(Boolean) : [];
+          const dbImages = item.image_url ? item.image_url.split(',').map(u => toCdnImageUrl(u.trim())).filter(Boolean) : [];
           const mappedImages = roomImagesMap[item.name as keyof typeof roomImagesMap] || [];
           const itemImages = dbImages.length > 0 ? dbImages : mappedImages;
           

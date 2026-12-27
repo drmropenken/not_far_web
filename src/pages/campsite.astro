@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase';
 import ImageCarousel from '../components/public/ImageCarousel';
 import "../styles/global.css";
 import roomImagesMap from '../lib/roomImagesMap.json';
+import { toCdnImageUrl } from '../lib/image-cdn';
 
 // 公開營區介紹頁設 10 分鐘 CDN 快取，避免爬蟲每次重刷資料庫
 Astro.response.headers.set("Cache-Control", "public, s-maxage=600, stale-while-revalidate=3600");
@@ -26,7 +27,7 @@ const getItemDesc = (nameKeyword: string, fallback: string): string => {
 };
 const getImageUrls = (searchName: string) => {
   const item = items?.find(i => i.name.includes(searchName));
-  const dbImages = item?.image_url ? item.image_url.split(',').map((u: string) => u.trim()).filter(Boolean) : [];
+  const dbImages = item?.image_url ? item.image_url.split(',').map((u: string) => toCdnImageUrl(u.trim())).filter(Boolean) : [];
   if (dbImages.length > 0) {
     return dbImages;
   }
@@ -293,7 +294,7 @@ const missingCampsites = items?.filter(item => {
         )}
 
         {missingCampsites.map((item: any) => {
-          const dbImages = item.image_url ? item.image_url.split(',').map((u: string) => u.trim()).filter(Boolean) : [];
+          const dbImages = item.image_url ? item.image_url.split(',').map((u: string) => toCdnImageUrl(u.trim())).filter(Boolean) : [];
           const mappedImages = (roomImagesMap as any)[item.name] || [];
           const images = dbImages.length > 0 ? dbImages : mappedImages;
 
