@@ -54,6 +54,7 @@ export type ParsedTransaction = {
   rawRemarks: string;
   isOrderRelated: boolean;
   status: 'matched' | 'already_logged' | 'unmatched' | 'ignored';
+  matchReason?: 'duplicate_time' | 'after_paid_auto' | 'after_paid_manual';
   matchedOrder?: any;
   existingLogs?: any[];
   selected: boolean;
@@ -357,18 +358,22 @@ export default function BankReconciliationModal({
             const exactTime = `${y}/${m}/${d} ${h}:${min}:${s}`;
             existingLogSet.add(`${orderId}_${log.amount}_${exactTime}`);
           }
-          // 從 notes 中抓取精確交易時間
+          // 從 notes 中抓取精確交易時間（並標準化補零，避免單碼月/日/時無法命中防重複）
           if (log.notes) {
-            const timeMatch = log.notes.match(/交易時間:\s*([0-9\/\-\s:]+)/);
+            const timeMatch = log.notes.match(/交易時間:\s*(\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2})\s+(\d{1,2}:\d{2}:\d{2})/);
             if (timeMatch) {
-              const cleanedTime = timeMatch[1].trim().replace(/-/g, '/');
-              existingLogSet.add(`${orderId}_${log.amount}_${cleanedTime}`);
+              const nd = normalizeDateStr(timeMatch[1]);
+              const nt = normalizeTimeStr(timeMatch[2]);
+              if (nd && nt) {
+                existingLogSet.add(`${orderId}_${log.amount}_${nd} ${nt}`);
+              }
             }
           }
         }
       });
     });
 
+    const seenBatchKeys = new Set<string>();
     const failedLines: string[] = [];
     lines.forEach((line, idx) => {
       if (!line.trim()) return;
@@ -383,23 +388,42 @@ export default function BankReconciliationModal({
         item.selected = false;
       } else if (item.virtualAccount && orderVAMap.has(item.virtualAccount)) {
         const order = orderVAMap.get(item.virtualAccount);
+        const existingLogs = paymentLogs[order.id] || [];
         item.matchedOrder = order;
-        item.existingLogs = paymentLogs[order.id] || [];
+        item.existingLogs = existingLogs;
 
-        // 判定 1: 檢查是否同一筆交易秒數已入帳過
-        const isDuplicateTime = existingLogSet.has(`${order.id}_${item.amount}_${item.transactionTime}`);
-        
-        // 判定 2: 檢查該訂單是否已經全額付清 (status 為 paid 或已收金額 >= 應收金額)
+        const txKey = `${order.id}_${item.amount}_${item.transactionTime}`;
+        // 判定 1: 檢查是否同一筆交易（同訂單＋同金額＋精確到秒相同）已入帳過或同檔案重複出現
+        const isDuplicateTime = existingLogSet.has(txKey) || seenBatchKeys.has(txKey);
+
+        // 判定 2: 檢查該訂單是否已經全額付清
         const currentPaid = (order.deposit_amount || 0);
         const orderTotal = (order.total_amount || 0);
         const isOrderFullyPaid = order.status === 'paid' || (orderTotal > 0 && currentPaid >= orderTotal);
+        // 是否已有銀行自動對帳紀錄（有紀錄代表先前已由系統以精確秒數記帳，後續不同秒數即為真實新匯款）
+        const hasAutoBankLog = existingLogs.some((l: any) =>
+          String(l.notes || '').includes('[銀行自動對帳]') || String(l.collected_by || '').includes('自動對帳')
+        );
 
-        if (isDuplicateTime || isOrderFullyPaid) {
+        if (isDuplicateTime) {
           item.status = 'already_logged';
-          item.selected = false; // 已滿額付清或已入過帳，預設標記為「已入帳(略過)」，不主動勾選
+          item.matchReason = 'duplicate_time';
+          item.selected = false;
+        } else if (isOrderFullyPaid && hasAutoBankLog) {
+          // 同一虛擬帳號在不同時間再次匯款（如加購、補差額、重複多匯）：標記待入帳並預設勾選
+          item.status = 'matched';
+          item.matchReason = 'after_paid_auto';
+          item.selected = true;
+          seenBatchKeys.add(txKey);
+        } else if (isOrderFullyPaid && !hasAutoBankLog) {
+          // 舊單先前為人工標記已付款（無銀行精確秒數）：預設略過防重覆，但明確標示可手動確認勾選
+          item.status = 'already_logged';
+          item.matchReason = 'after_paid_manual';
+          item.selected = false;
         } else {
           item.status = 'matched';
-          item.selected = true; // 尚未付清的訂單，預設標記為「待入帳」並主動勾選！
+          item.selected = true;
+          seenBatchKeys.add(txKey);
         }
       } else {
         item.status = 'unmatched';
@@ -461,8 +485,11 @@ export default function BankReconciliationModal({
 
   const toggleSelectAll = (checked: boolean) => {
     setParsedItems(prev => prev.map(item => {
-      if (item.matchedOrder) {
-        return { ...item, selected: checked };
+      if (!checked) {
+        return { ...item, selected: false };
+      }
+      if (item.matchedOrder && item.status === 'matched') {
+        return { ...item, selected: true };
       }
       return item;
     }));
@@ -548,6 +575,7 @@ export default function BankReconciliationModal({
           return {
             ...item,
             status: 'already_logged',
+            matchReason: 'duplicate_time',
             selected: false,
             matchedOrder: updatedOrder,
             existingLogs: updatedLogs,
@@ -1047,9 +1075,19 @@ export default function BankReconciliationModal({
                                     )}
 
                                     {/* 滿額預警與重複匯款判定說明 */}
-                                    {(order.deposit_amount || 0) >= (order.total_amount || 0) && (
+                                    {item.matchReason === 'after_paid_auto' && (
+                                      <div className="text-[10px] text-emerald-900 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 leading-relaxed">
+                                        <span>💡 此訂單先前已自動對帳入帳並滿額，本筆為<strong>不同時間的新匯款</strong>（如加購帳數／補差額／多匯），已預設勾選待入帳。入帳後將記錄精確交易時間，日後重傳絕不重複加總。</span>
+                                      </div>
+                                    )}
+                                    {item.matchReason === 'after_paid_manual' && (
+                                      <div className="text-[10px] text-orange-900 bg-orange-50 px-2.5 py-1 rounded-md border border-orange-200 leading-relaxed">
+                                        <span>⚠️ 此訂單先前為手動標記已付款（無銀行精確秒數）。若此筆為<strong>新的第二筆匯款</strong>，請手動勾選入帳；若為先前已手動入帳之款項請保持略過。</span>
+                                      </div>
+                                    )}
+                                    {item.matchReason !== 'after_paid_auto' && item.matchReason !== 'after_paid_manual' && (order.deposit_amount || 0) >= (order.total_amount || 0) && (
                                       <div className="text-[10px] text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200 leading-relaxed">
-                                        <span>⚠️ 訂單已全額收訖。若此筆為「客人重複匯款 / 多付」，可手動勾選入帳；若為同筆款項請保持略過。</span>
+                                        <span>✅ 此筆交易時間與金額已在既有金流中入帳過（重複略過）。</span>
                                       </div>
                                     )}
                                   </div>
@@ -1058,14 +1096,24 @@ export default function BankReconciliationModal({
                                 )}
                               </td>
                               <td className="p-3.5 text-center whitespace-nowrap">
-                                {isMatched && (
+                                {isMatched && item.matchReason === 'after_paid_auto' && (
+                                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-teal-100 text-teal-800 border border-teal-300 shadow-sm" title="訂單先前已滿額，但本筆交易時間不同，屬於新匯入款項">
+                                    🟢 待入帳 (多筆/溢繳)
+                                  </span>
+                                )}
+                                {isMatched && item.matchReason !== 'after_paid_auto' && (
                                   <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
                                     🟢 待入帳
                                   </span>
                                 )}
-                                {isDuplicate && (
-                                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200 shadow-sm" title="此筆款項過去已入帳過，系統自動略過">
-                                    🟡 已入帳 (略過)
+                                {isDuplicate && item.matchReason === 'after_paid_manual' && (
+                                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-orange-100 text-orange-800 border border-orange-300 shadow-sm" title="訂單先前為手動標記已付款，請人工確認本筆是否為新匯款">
+                                    🟠 已結清 (請確認)
+                                  </span>
+                                )}
+                                {isDuplicate && item.matchReason !== 'after_paid_manual' && (
+                                  <span className="px-3 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200 shadow-sm" title="同一訂單、同金額且精確交易時間相同，系統自動略過防止重複入帳">
+                                    🟡 已入帳 (重複略過)
                                   </span>
                                 )}
                                 {isUnmatched && (

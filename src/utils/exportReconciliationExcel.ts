@@ -17,10 +17,20 @@ type ExportOptions = {
 
 const STATUS_META: Record<ParsedTransaction['status'], { label: string; fill: string; font: string; rowFill?: string }> = {
   matched: { label: '🟢 待入帳', fill: 'FFD1FAE5', font: 'FF065F46' },
-  already_logged: { label: '🟡 已入帳', fill: 'FFFEF3C7', font: 'FF92400E' },
+  already_logged: { label: '🟡 已入帳 (重複略過)', fill: 'FFFEF3C7', font: 'FF92400E' },
   unmatched: { label: '🔴 查無訂單', fill: 'FFFFE4E6', font: 'FF9F1239', rowFill: 'FFFFF5F6' },
   ignored: { label: '⚪ 系統項目', fill: 'FFE2E8F0', font: 'FF475569', rowFill: 'FFF8FAFC' },
 };
+
+function getItemStatusMeta(item: ParsedTransaction) {
+  if (item.status === 'matched' && item.matchReason === 'after_paid_auto') {
+    return { label: '🟢 待入帳 (多筆/溢繳)', fill: 'FFCCFBF1', font: 'FF115E59' };
+  }
+  if (item.status === 'already_logged' && item.matchReason === 'after_paid_manual') {
+    return { label: '🟠 訂單已結清 (請確認)', fill: 'FFFFEDD5', font: 'FF9A3412' };
+  }
+  return STATUS_META[item.status] || STATUS_META.ignored;
+}
 
 export async function exportReconciliationExcel({ items, filterLabel, paymentLogsMap }: ExportOptions) {
   const ExcelJS = await loadExcelJS();
@@ -145,7 +155,7 @@ export async function exportReconciliationExcel({ items, filterLabel, paymentLog
   items.forEach((item, idx) => {
     const rowIdx = 5 + idx;
     const order = item.matchedOrder;
-    const statusMeta = STATUS_META[item.status] || STATUS_META.ignored;
+    const statusMeta = getItemStatusMeta(item);
     const logs = order ? (item.existingLogs && item.existingLogs.length > 0 ? item.existingLogs : (paymentLogsMap[order.id] || [])) : [];
 
     let paidCC = 0;
